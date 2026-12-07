@@ -836,6 +836,7 @@ const chargeDoc = {
 const estimateLine = {
   type: 'object',
   properties: {
+    key: { type: 'string', maxLength: 64, description: 'Stable estimate line identifier used by pricing groups. Nonempty keys must be unique within the estimate.' },
     kind: { type: 'string', enum: ['package', 'product', 'service', 'custom'], description: 'Anything else is stored as `custom`.' },
     refId: { type: 'string', maxLength: 40, description: 'Catalog id copied for the quantity steppers. Not a Mongo reference.' },
     name: { type: 'string', maxLength: 140 },
@@ -845,6 +846,24 @@ const estimateLine = {
     qty: { type: 'number', minimum: 0, maximum: 1e7 },
     rate: { type: 'number', minimum: 0, description: 'Before GST.' },
     gstPercent: { type: 'number', minimum: 0, maximum: 100, description: 'Omitted becomes 18.' },
+  },
+};
+
+const estimatePricing = {
+  productPricingMode: { type: 'string', enum: ['separate', 'combined'], default: 'separate' },
+  pricingGroups: {
+    type: 'array', maxItems: 100,
+    description: 'Omitted on the list. Combined pricing charges each group with at least one named member at its group price. A line can belong to one group.',
+    items: {
+      type: 'object',
+      required: ['id'],
+      properties: {
+        id: { type: 'string', maxLength: 64 },
+        memberKeys: { type: 'array', items: { type: 'string', maxLength: 64 } },
+        price: { type: 'number', minimum: 0, maximum: 1e9, description: 'Before GST.' },
+        gstPercent: { type: 'number', minimum: 0, maximum: 100, default: 18 },
+      },
+    },
   },
 };
 
@@ -869,13 +888,14 @@ const estimateDoc = {
     date: { type: 'string', description: '`YYYY-MM-DD`. Anything else is replaced with today’s UTC date.' },
     withGst: { type: 'boolean' },
     lines: { type: 'array', items: estimateLine, description: 'Omitted on the list.' },
+    ...estimatePricing,
     notes: { type: 'string', maxLength: 1000 },
     design: {
       nullable: true,
       description: 'On the list, populated as `{ id, name }` or null if that proposal was deleted. On get/create/update, the id (or null).',
       oneOf: [oid, { type: 'object', properties: { id: oid, name: { type: 'string' } } }, { type: 'null' }],
     },
-    subtotal: { type: 'number', description: 'Sum of round(qty × rate) per line, then rounded to paise. Server-computed.' },
+    subtotal: { type: 'number', description: 'Server-computed sum of group prices and individually priced lines, each rounded to paise.' },
     gstTotal: { type: 'number', description: 'Sum of per-line GST, each rounded to paise, only when `withGst` is true.' },
     total: { type: 'number' },
     createdByName: { type: 'string', maxLength: 120, description: 'Set on create from the signed-in user’s name or email. Update does not change it.' },
@@ -1634,6 +1654,7 @@ ${globalLimit}`,
                   date: { type: 'string', example: '2026-11-23' },
                   withGst: { type: 'boolean', description: 'Omitted or anything other than false means GST is added.' },
                   lines: { type: 'array', minItems: 1, maxItems: 100, items: estimateLine },
+                  ...estimatePricing,
                   notes: { type: 'string', maxLength: 1000 },
                 },
               },
@@ -1698,6 +1719,7 @@ ${globalLimit}`,
                   date: { type: 'string' },
                   withGst: { type: 'boolean' },
                   lines: { type: 'array', minItems: 1, maxItems: 100, items: estimateLine },
+                  ...estimatePricing,
                   notes: { type: 'string', maxLength: 1000 },
                 },
               },

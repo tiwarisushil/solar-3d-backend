@@ -43,6 +43,35 @@ test('totals are worked out by the server, with and without GST', async () => {
   assert.equal(plain.total, 14200);
 });
 
+test('combined groups survive a reload and replace member prices once', async () => {
+  const input = body({
+    productPricingMode: 'combined',
+    lines: [
+      ...body().lines.map((line, i) => ({ ...line, key: `line${i}` })),
+      { key: 'extra', kind: 'custom', name: 'Spare cable', qty: 1, rate: 500, gstPercent: 12 },
+    ],
+    pricingGroups: [
+      { id: 'group1', memberKeys: ['line0', 'line1'], price: 10000, gstPercent: 5 },
+      { id: 'group2', memberKeys: ['line1', 'missing'], price: 900, gstPercent: 18 },
+    ],
+  });
+  const e = await svc.create(company, user, input);
+  const saved = (await svc.get(company, e.id)).toJSON();
+  assert.equal(saved.productPricingMode, 'combined');
+  assert.equal(saved.lines[0].key, 'line0');
+  assert.equal(saved.pricingGroups[0].id, 'group1');
+  assert.deepEqual(saved.pricingGroups[1].memberKeys, []);
+  assert.equal(saved.subtotal, 10500);
+  assert.equal(saved.total, 11060);
+  assert.equal((await svc.list(company))[0].total, 11060);
+
+  const withoutGst = await svc.update(company, e.id, { ...input, withGst: false });
+  assert.equal(withoutGst.total, 10500);
+  const separate = await svc.update(company, e.id, { ...input, productPricingMode: 'separate' });
+  assert.equal(separate.total, 17184);
+  assert.deepEqual([...separate.pricingGroups[0].memberKeys], ['line0', 'line1']);
+});
+
 test('a client name and an item are required; a hand-typed service is kept', async () => {
   await assert.rejects(svc.create(company, user, body({ client: { name: ' ' } })), /Client name/);
   await assert.rejects(svc.create(company, user, body({ lines: [] })), /at least one item/);
