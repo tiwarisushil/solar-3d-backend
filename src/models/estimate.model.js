@@ -5,6 +5,7 @@ import { subSchemaOptions, schemaOptions, text } from './schemaOptions.js';
 // Standalone on purpose — lines are copied from the catalog at the time, so later catalog changes never alter it.
 const lineSchema = new mongoose.Schema(
   {
+    key: text(64), // stable across edits, including catalog quantity changes and line removal
     kind: { type: String, enum: ['package', 'product', 'service', 'custom'], default: 'custom' },
     refId: text(40), // the catalog entry it came from (for the picker's quantity steppers); not a reference
     name: text(140),
@@ -17,6 +18,13 @@ const lineSchema = new mongoose.Schema(
   },
   { _id: false, ...subSchemaOptions },
 );
+
+const pricingGroupSchema = new mongoose.Schema({
+  id: text(64),
+  price: { type: Number, default: 0, min: 0 },
+  gstPercent: { type: Number, default: 18, min: 0, max: 100 },
+  memberKeys: { type: [String], default: [] },
+}, { _id: false });
 
 const estimateSchema = new mongoose.Schema(
   {
@@ -31,6 +39,8 @@ const estimateSchema = new mongoose.Schema(
     date: text(10), // YYYY-MM-DD
     withGst: { type: Boolean, default: true },
     lines: { type: [lineSchema], default: [] },
+    productPricingMode: { type: String, enum: ['separate', 'combined'], default: 'separate' },
+    pricingGroups: { type: [pricingGroupSchema], default: [] },
     notes: text(1000),
     design: { type: mongoose.Schema.Types.ObjectId, ref: 'Design', default: null }, // the 2D proposal last made from this estimate (Convert to proposal)
     // worked out by the server on every save, so lists need not read the lines
