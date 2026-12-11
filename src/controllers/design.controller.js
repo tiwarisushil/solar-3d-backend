@@ -55,7 +55,8 @@ export async function sendForReview(req, res) {
 }
 
 export async function listVersions(req, res) {
-  res.json(await designService.listDesignVersions(req.company, req.params.id));
+  const { page, limit } = req.query;
+  res.json(await designService.listDesignVersions(req.company, req.params.id, { page, limit }));
 }
 
 export async function createVersion(req, res) {

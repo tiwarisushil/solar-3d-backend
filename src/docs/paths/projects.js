@@ -659,14 +659,29 @@ const amcVisitsSchema = {
   type: 'object',
   properties: {
     items: { type: 'array', items: amcVisitRow, description: 'Pending visits first (earliest due date), then completed (most recently completed first).' },
-    total: { type: 'integer' },
-    amcNames: { type: 'array', items: { type: 'string' }, description: 'Every template name, including ones with no visit yet.' },
+    total: { type: 'integer', description: 'Matching visits across all pages.' },
+    page: { type: 'integer', minimum: 1 },
+    limit: { type: 'integer', minimum: 1, maximum: 100 },
+    counts: { type: 'object', additionalProperties: { type: 'integer' }, description: 'Tracker tile counts across all visible visits, before table filters.' },
+    projectLabel: { type: 'string', description: 'Name of the installation selected by the project filter, when found.' },
+    amcNames: { type: 'array', items: { type: 'string' }, description: 'Every template name, plus names already on visible visits when paged.' },
     amcTemplates: {
       type: 'array',
       items: { type: 'object', properties: { name: str('Template name.'), kind: { type: 'string', enum: ['mandatory', 'optional'] } } },
     },
   },
 };
+
+const amcVisitQueries = [
+  queryParam('page', 'Page number. Supply page or limit to use pagination and filters.', { type: 'integer', minimum: 1, default: 1 }),
+  queryParam('limit', 'Visits per page.', { type: 'integer', minimum: 1, maximum: 100, default: 10 }),
+  queryParam('view', 'Tracker tile or due-date shortcut.', { type: 'string', enum: ['open', 'to_assign', 'week', 'overdue', 'reassigned', 'done', 'today', 'due'] }),
+  queryParam('q', 'Search the visit, client, phone, proposal, site or staff. Up to 120 characters.', { type: 'string' }),
+  queryParam('type', 'Filter free or paid visits.', { type: 'string', enum: ['free', 'paid'] }),
+  queryParam('name', 'Exact AMC name.', { type: 'string' }),
+  queryParam('staff', 'Staff id or none for unassigned visits.', { type: 'string' }),
+  queryParam('project', 'Installation id.', oid),
+];
 
 const amcVisitRowExample = {
   id: ID.visit,
@@ -942,7 +957,10 @@ const listQuery = [
   queryParam('from', 'Inclusive `updatedAt` lower bound, `YYYY-MM-DD` (UTC midnight). Any other shape is ignored.', { type: 'string', format: 'date' }),
   queryParam('to', 'Inclusive `updatedAt` upper bound, `YYYY-MM-DD` (UTC end of that day). Any other shape is ignored. Either bound may be sent alone.', { type: 'string', format: 'date' }),
   queryParam('show', 'Dashboard preset. `stuck`: active, with a step `in_progress` whose `startedAt` is more than 7 days ago. `unassigned`: active, with a not-done step and a null assignee. `finished_month`: `installationCompletedAt` on or after the 1st of this month (server local). Any other value is ignored.', { type: 'string', enum: ['stuck', 'unassigned', 'finished_month'] }),
-  queryParam('q', 'Case-insensitive match on proposal name or client name. Only the first 80 characters are used.', { type: 'string' }),
+  queryParam('q', 'Case-insensitive match on proposal name, site address, client name, or a step assignee name or role. Only the first 80 characters are used.', { type: 'string' }),
+  queryParam('status', 'Installation status.', { type: 'string', enum: ['active', 'completed'] }),
+  queryParam('step', 'Exact name of the first unfinished step.', { type: 'string', maxLength: 80 }),
+  queryParam('stepNames', 'Send 1 to include step names across installations visible to the caller.', { type: 'string', enum: ['1'] }),
 ];
 
 const noteBody = jsonBody(
@@ -973,6 +991,7 @@ const projectListSchema = {
     total: { type: 'integer', description: 'Matches the filter, not just this page.' },
     page: { type: 'integer' },
     limit: { type: 'integer' },
+    stepNames: { type: 'array', items: { type: 'string' }, description: 'Present when stepNames=1. Includes custom installation steps across pages.' },
   },
 };
 
@@ -1072,7 +1091,10 @@ ${business400}`, {
 
 **Behaviour.** Stored visits on completed installations and on any installation that already has a visit, plus a placeholder row for each still-\`requested\` booking whose proposal has no installation yet. Reading this list stores missing mandatory visits on completed installations. Placeholders cannot be assigned or completed here; start the installation first, then assign the real visit.
 
-Staff do not use this path. Their list is \`GET /api/my/projects/amc-visits\`, which returns only visits assigned to them and has no placeholders.`, { responses: done({ 200: json('Visit rows.', amcVisitsSchema, { items: [amcVisitRowExample], total: 1, amcNames: ['1st service'], amcTemplates: [{ name: '1st service', kind: 'mandatory' }] }) }, 401, 403, 500) }),
+Staff do not use this path. Their list is \`GET /api/my/projects/amc-visits\`, which returns only visits assigned to them and has no placeholders.`, {
+      parameters: amcVisitQueries,
+      responses: done({ 200: json('Visit rows.', amcVisitsSchema, { items: [amcVisitRowExample], total: 1, amcNames: ['1st service'], amcTemplates: [{ name: '1st service', kind: 'mandatory' }] }) }, 401, 403, 500),
+    }),
   },
 
   '/api/projects/board': {
@@ -1452,6 +1474,7 @@ ${business400}`, {
     get: operation('Projects', 'myProjectAmcVisits', 'AMC visits assigned to me', `${myGate}
 
 **Behaviour.** Same row shape as the company visit list, but only visits whose assignee is the signed-in agent. No placeholders for bookings that have no installation. Other visits on the same job are not included; open the installation to see those.`, {
+      parameters: amcVisitQueries,
       responses: done({ 200: json('Visits assigned to this agent.', amcVisitsSchema, { items: [{ ...amcVisitRowExample, assignee: { id: ID.staff, name: 'Ravi Kumar' } }], total: 1, amcNames: ['1st service'], amcTemplates: [{ name: '1st service', kind: 'mandatory' }] }) }, 401, 403, 500),
     }),
   },
@@ -1718,7 +1741,7 @@ function moneyPaths(cfg) {
 
 **There is no create route.** A ${cfg.noun} file is opened when the proposal is saved with ${cfg.openedBy}. Until then \`GET ${cfg.base}/proposal/{designId}\` is JSON \`null\`. These routes list and update files that already exist.
 
-**Reads.** \`GET ${cfg.base}\` and \`GET ${cfg.base}/{id}\` populate \`client\` (\`name\`, \`email\`, \`phone\`, \`address\`) and \`design\` (\`name\`, \`type\`, \`status\`, \`summary.kwp\`, \`summary.address\`). The list omits \`logs\` and is capped at 1000 rows, newest \`updatedAt\` first, with no page. \`GET ${cfg.base}/proposal/{designId}\` also omits \`logs\` and does **not** populate: \`client\` and \`design\` are id strings. \`GET ${cfg.base}/{id}\`, updates, documents, and sync include \`logs\`. ${stepLogActions}`;
+**Reads.** \`GET ${cfg.base}\` and \`GET ${cfg.base}/{id}\` populate \`client\` (\`name\`, \`email\`, \`phone\`, \`address\`) and \`design\` (\`name\`, \`type\`, \`status\`, \`summary.kwp\`, \`summary.address\`). The list omits \`logs\` and sorts by newest \`updatedAt\` first. \`GET ${cfg.base}/proposal/{designId}\` also omits \`logs\` and does **not** populate: \`client\` and \`design\` are id strings. \`GET ${cfg.base}/{id}\`, updates, documents, and sync include \`logs\`. ${stepLogActions}`;
 
   const record = {
     type: 'object',
@@ -1739,6 +1762,17 @@ function moneyPaths(cfg) {
   const detailExample = cfg.detail;
   const listRow = { ...detailExample };
   delete listRow.logs;
+  const listSchema = { type: 'array', items: record };
+  const pageSchema = {
+    type: 'object',
+    required: ['items', 'total', 'page', 'limit'],
+    properties: {
+      items: listSchema,
+      total: { type: 'integer', description: 'Total matching files across all pages.' },
+      page: { type: 'integer', minimum: 1 },
+      limit: { type: 'integer', minimum: 1, maximum: 100 },
+    },
+  };
   const bareExample = { ...listRow, design: ID.design, client: ID.client };
   const { logs: _logs, ...bareProps } = record.properties;
   const bare = {
@@ -1791,12 +1825,21 @@ ${business400}`, {
 
 **Permission.** ${cfg.viewPerm}.
 
-**Behaviour.** Up to 1000 ${cfg.noun} files. \`q\` matches ${cfg.search}, case-insensitive, first 100 characters. \`status\` omitted or \`all\` does not filter. Any other string is matched as stored, so a value outside ${cfg.statusEnum.join(', ')} returns an empty array and is not a 400.`, {
+**Behaviour.** ${cfg.paginated ? 'Supply page or limit for { items, total, page, limit }. Without either parameter, the response is an array of up to 1000 files.' : `Up to 1000 ${cfg.noun} files.`} \`q\` matches ${cfg.search}, case-insensitive, first 100 characters. \`status\` omitted or \`all\` does not filter. Any other string is matched as stored, so a value outside ${cfg.statusEnum.join(', ')} has zero matches.`, {
         parameters: [
           queryParam('q', cfg.search, { type: 'string' }),
           queryParam('status', `One of ${cfg.statusEnum.join(', ')}, or \`all\`.`, { type: 'string', enum: [...cfg.statusEnum, 'all'] }),
+          ...(cfg.paginated ? [
+            queryParam('page', 'Page number, starting at 1.', { type: 'integer', minimum: 1, default: 1 }),
+            queryParam('limit', 'Files per page.', { type: 'integer', minimum: 1, maximum: 100, default: 10 }),
+          ] : []),
         ],
-        responses: done({ 200: json(`Newest ${cfg.noun} files, without logs.`, { type: 'array', items: record }, [listRow]) }, 401, 403, 500),
+        responses: done({ 200: cfg.paginated
+          ? jsonExamples(`Newest ${cfg.noun} files, without logs.`, { oneOf: [pageSchema, listSchema] }, {
+            page: { value: { items: [listRow], total: 1, page: 1, limit: 10 } },
+            list: { value: [listRow] },
+          })
+          : json(`Newest ${cfg.noun} files, without logs.`, listSchema, [listRow]) }, 401, 403, 500),
       }),
     },
     [`${cfg.base}/proposal/{designId}`]: {
@@ -1983,6 +2026,7 @@ const moneyNumber = (description) => ({ type: 'number', nullable: true, minimum:
 const moneyDate = (description) => ({ type: 'string', nullable: true, maxLength: 30, description });
 
 const loanPaths = moneyPaths({
+  paginated: true,
   key: 'loan',
   prefix: 'loan',
   base: '/api/loans',
@@ -2035,6 +2079,7 @@ const loanPaths = moneyPaths({
 });
 
 const subsidyPaths = moneyPaths({
+  paginated: true,
   key: 'subsidy',
   prefix: 'subsidy',
   base: '/api/subsidies',

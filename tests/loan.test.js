@@ -51,6 +51,23 @@ test('one client can have a loan on each of several proposals', async () => {
   assert.equal((await listLoans(company)).length, 2);
 });
 
+test('loan pages count matching proposals across pages and apply the status filter', async () => {
+  const first = await proposal({ name: 'Rooftop East', loanRequired: true });
+  const second = await proposal({ name: 'Rooftop West', loanRequired: true });
+  const rejected = await proposal({ name: 'Rooftop North', loanRequired: true });
+  await Loan.updateOne({ design: rejected.id }, { status: 'rejected' });
+  await Loan.collection.updateMany({}, { $set: { updatedAt: new Date(0) } });
+
+  const filters = { q: 'rooftop', status: 'in_progress', limit: 1 };
+  const page1 = await listLoans(company, { ...filters, page: 1 });
+  const page2 = await listLoans(company, { ...filters, page: 2 });
+  assert.deepEqual([page1.total, page2.total], [2, 2]);
+  assert.deepEqual([page2.page, page2.limit], [2, 1]);
+  assert.deepEqual([page1.items[0].design.id, page2.items[0].design.id], [second.id, first.id]);
+  assert.equal(page2.items[0].client.name, ravi.name);
+  assert.equal(page2.items[0].logs, undefined);
+});
+
 test('turning the option on later opens the loan; off removes it only while untouched', async () => {
   const d = await proposal();
   await updateDesign(company, owner, d.id, { loanRequired: true });

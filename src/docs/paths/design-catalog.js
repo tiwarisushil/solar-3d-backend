@@ -1025,6 +1025,26 @@ const reorderBody = {
 
 const uploadRate = `File routes also count toward the upload limit: 60 uploads per user per 10 minutes, and at most 3 uploads in flight for that user. Over the in-flight cap: 429 \`Too many uploads at once. Wait for the others to finish.\` A file over the size limit: 400 \`That file is too large\`. The declared MIME type is not trusted; the server reads the first bytes.`;
 
+const designVersionRow = {
+  type: 'object',
+  properties: {
+    id: oid,
+    company: oid,
+    design: oid,
+    createdBy: { type: 'object', nullable: true, properties: { id: oid, name: { type: 'string' }, email: { type: 'string' } } },
+    pdfName: { type: 'string' },
+    summary: { nullable: true },
+    createdAt: { type: 'string', format: 'date-time' },
+    updatedAt: { type: 'string', format: 'date-time' },
+  },
+};
+const designVersionRows = { type: 'array', items: designVersionRow };
+const designVersionPage = {
+  type: 'object',
+  required: ['items', 'total', 'page', 'limit'],
+  properties: { items: designVersionRows, total: { type: 'integer' }, page: { type: 'integer' }, limit: { type: 'integer' } },
+};
+
 export default {
   '/api/designs': {
     get: route(
@@ -1402,28 +1422,17 @@ ${globalLimit}`,
 
 Newest first. \`data\` is not included. \`summary\` is the snapshot taken when the PDF was archived. \`createdBy\` is \`{ id, name, email }\`. \`pdfName\` is the stored file name under \`/uploads/\`.
 
-An unknown design id returns an empty array (the query is filtered by design id; a non-hex id is 404 \`Design not found\`).
+Supply page or limit to return a page and the total version count. Without either, the response is an array. An unknown design returns zero versions. A malformed id is 404.
 
 ${globalLimit}`,
       {
-        parameters: [idParam],
+        parameters: [
+          idParam,
+          { name: 'page', in: 'query', schema: { type: 'integer', minimum: 1, default: 1 } },
+          { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 100, default: 10 } },
+        ],
         responses: {
-          200: json('Versions, without the workspace snapshot.', {
-            type: 'array',
-            items: {
-              type: 'object',
-              properties: {
-                id: oid,
-                company: oid,
-                design: oid,
-                createdBy: { type: 'object', nullable: true, properties: { id: oid, name: { type: 'string' }, email: { type: 'string' } } },
-                pdfName: { type: 'string' },
-                summary: { nullable: true },
-                createdAt: { type: 'string', format: 'date-time' },
-                updatedAt: { type: 'string', format: 'date-time' },
-              },
-            },
-          }),
+          200: json('Versions, without the workspace snapshot.', { oneOf: [designVersionRows, designVersionPage] }),
           404: notFound,
           ...std,
         },
@@ -1615,15 +1624,29 @@ ${globalLimit}`,
       'List saved estimates',
       `**Who:** Dashboard → Estimation. **Permission:** \`proposals:view\`. Mount: Proposals area.
 
-Returns an **array**, newest first, at most 500. \`lines\` are omitted. \`design\` is \`{ id, name }\` when a proposal was made from the estimate, or null if that proposal was deleted or none was linked. \`q\` matches \`client.name\`, case-insensitive, max 80 characters used.
+Returns estimates newest first. Supply page or limit for a page of results with the matching total. Without either parameter, returns an array of up to 500 estimates. Lines are omitted. The linked proposal is populated with its ID and name, or null when unavailable. Search matches the client name or phone, case-insensitive, up to 80 characters.
 
 ${globalLimit}`,
       {
         parameters: [
-          { name: 'q', in: 'query', schema: { type: 'string' }, description: 'Client name contains this text.' },
+          { name: 'q', in: 'query', schema: { type: 'string' }, description: 'Client name or phone contains this text.' },
+          { name: 'page', in: 'query', schema: { type: 'integer', minimum: 1, default: 1 } },
+          { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 100, default: 10 } },
         ],
         responses: {
-          200: json('Estimates without lines.', { type: 'array', items: estimateDoc }),
+          200: json('Estimates without lines.', { oneOf: [
+            { type: 'array', items: estimateDoc },
+            {
+              type: 'object',
+              required: ['items', 'total', 'page', 'limit'],
+              properties: {
+                items: { type: 'array', items: estimateDoc },
+                total: { type: 'integer', minimum: 0 },
+                page: { type: 'integer', minimum: 1 },
+                limit: { type: 'integer', minimum: 1, maximum: 100 },
+              },
+            },
+          ] }),
           ...std,
         },
       },

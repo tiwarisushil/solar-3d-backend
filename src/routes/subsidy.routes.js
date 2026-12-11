@@ -14,7 +14,10 @@ const update = permissionOnly('subsidies', 'update');
 router.get('/steps', view, wrap((req) => req.company.subsidySteps || []));
 // the subsidy step template is a company master: only the owner changes it
 router.put('/steps', mastersOnly, validate(S.subsidyStepsSchema), wrap((req) => subsidies.updateSubsidySteps(req.organization || req.company, req.body)));
-router.get('/', view, wrap((req) => subsidies.listSubsidies(req.company, { q: req.query.q, status: req.query.status })));
+router.get('/', view, wrap((req) => {
+  const { q, status, page, limit } = req.query;
+  return subsidies.listSubsidies(req.company, { q, status, page, limit });
+}));
 router.get('/proposal/:designId', view, wrap((req) => subsidies.getSubsidyOfDesign(req.company, req.params.designId))); // null when the proposal has no subsidy
 router.get('/:id', view, wrap((req) => subsidies.getSubsidy(req.company, req.params.id)));
 router.put('/:id', update, validate(S.subsidyUpdateSchema), wrap((req) => subsidies.updateSubsidy(req.company, req.user, req.params.id, req.body)));

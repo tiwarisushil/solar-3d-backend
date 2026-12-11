@@ -141,6 +141,8 @@ export const ewayBillService = {
    * in the same transaction as the insert. With an `idempotencyKey`, repeating the request returns the bill it made.
    */
   async create(company, user, body = {}) {
+    const billTo = body.billTo || null;
+    if (billTo && (body.client || body.design)) throw badRequest('Choose either a direct client or an existing client or proposal');
     const input = Array.isArray(body.lines) ? body.lines.filter((l) => l && l.productId) : [];
     const withGst = true;
     // the delivery challan is optional: only a bill that carries materials and asked for one has it, and only then
@@ -162,8 +164,9 @@ export const ewayBillService = {
     const reference = String(payment.reference || '').trim().slice(0, 80);
     const staff = user?.name || user?.email || '';
     return createOnce(EwayBill, company, idempotencyKey, () => inTransaction(async (session) => {
-      const party = await resolveParty(company, body, session);
-      const before = await dueBefore(company, party, session);
+      const party = billTo ? null : await resolveParty(company, body, session);
+      const before = party ? await dueBefore(company, party, session) : { billed: 0, due: 0 };
+      const title = party?.title ?? billTo.name;
       const services = await cleanServices(company, body.services, session);
       if (!input.length && !services.length) throw badRequest('Add at least one product from stock or at least one service');
       const ewayBillId = new mongoose.Types.ObjectId();
@@ -187,11 +190,11 @@ export const ewayBillService = {
       if (amount >= 0.01) {
         await Payment.create([{
           company: company._id,
-          design: party.design?._id ?? null,
-          client: party.client._id,
+          design: party?.design?._id ?? null,
+          client: party?.client._id ?? null,
           ewayBill: ewayBillId,
-          billTo: { name: party.client.name },
-          title: party.title,
+          billTo: billTo ?? { name: party.client.name },
+          title,
           receiptNo: `PMT-${ewayNo}`,
           amount,
           mode,
@@ -207,13 +210,14 @@ export const ewayBillService = {
       const [created] = await EwayBill.create([{
         _id: ewayBillId,
         company: company._id,
-        design: party.design?._id ?? null,
-        client: party.client._id,
+        design: party?.design?._id ?? null,
+        client: party?.client._id ?? null,
+        billTo,
         ewayNo,
         paid: { settled: true, amount, mode, reference },
         govtEwayNo,
         issuedOn,
-        title: party.title,
+        title,
         lines: pricing.lines,
         services,
         pricing,
@@ -338,6 +342,7 @@ export const ewayBillService = {
         company: company._id,
         design: row.design,
         client: row.client,
+        billTo: row.billTo,
         ewayNo: newNo,
         paid: row.paid?.settled ? { settled: true, amount: keptAmount, mode: row.paid.mode, reference: row.paid.reference || '' } : null,
         govtEwayNo: row.govtEwayNo || '',

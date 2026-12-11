@@ -935,13 +935,30 @@ export default {
       tag: 'Staff',
       operationId: 'staffList',
       summary: 'List staff in this branch',
+      parameters: [
+        { name: 'page', in: 'query', schema: { type: 'integer', minimum: 1, default: 1 } },
+        { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 100, default: 10 } },
+      ],
       description: [
         'Who: branch owner (`role: branch`) or company admin (`role: company`) only. The mount is `companyOnly`. Staff (`role: agent`) get 403 "You do not have access to this area" even if they manage other people. There is no staff permission that opens this route.',
-        'Returns every staff account in the branch, newest first, each with workload stats. Not paginated.',
+        'Returns staff accounts newest first, each with workload stats. Supply page or limit for a page, total matching staff count, and workload totals across the branch. Without either parameter, returns an array.',
         '`permissions` are extra grants on that account. `staffRoles` are named permission sets. `effectivePermissions` is the union the account can actually use. `roles` are job titles for installation steps.',
         WIDE,
       ].join('\n\n'),
-      success: { 200: json('All staff accounts.', { type: 'array', items: staffRecord }, [staffExample]) },
+      success: { 200: json('Staff accounts.', { oneOf: [
+        { type: 'array', items: staffRecord },
+        {
+          type: 'object',
+          required: ['items', 'total', 'page', 'limit', 'stats'],
+          properties: {
+            items: { type: 'array', items: staffRecord },
+            total: { type: 'integer' },
+            page: { type: 'integer' },
+            limit: { type: 'integer' },
+            stats: staffRecord.properties.stats,
+          },
+        },
+      ] }, [staffExample]) },
     }),
     post: op({
       tag: 'Staff',

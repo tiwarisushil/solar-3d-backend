@@ -4,6 +4,7 @@
 import path from 'node:path';
 import { Client, Design, Subsidy } from '../models/index.js';
 import { badRequest, notFound } from '../utils/HttpError.js';
+import { parsePagination } from '../utils/lean.js';
 import { escapeRe } from '../utils/listFilters.js';
 import { objectId } from '../utils/validators.js';
 import { deleteFile } from './storage.service.js';
@@ -80,8 +81,8 @@ export async function deleteSubsidyOfDesign(designId) {
 
 /* ───────────── company workspace ───────────── */
 
-/** Every subsidy with its proposal and client; optional `q` (client name / phone / email, proposal name, scheme, application or consumer number) and `status`. */
-export async function listSubsidies(company, { q, status } = {}) {
+/** Subsidies with their proposal and client, filtered before pagination. */
+export async function listSubsidies(company, { q, status, page, limit } = {}) {
   const match = { company: company._id };
   if (status && status !== 'all') match.status = String(status);
   const term = String(q ?? '').trim().slice(0, 100);
@@ -93,8 +94,19 @@ export async function listSubsidies(company, { q, status } = {}) {
     ]);
     match.$or = [{ client: { $in: clients.map((c) => c._id) } }, { design: { $in: designs.map((d) => d._id) } }, { scheme: re }, { applicationNo: re }, { consumerNo: re }];
   }
-  const subsidies = await Subsidy.find(match).select('-logs').sort({ updatedAt: -1 }).limit(1000).populate('client', CLIENT_FIELDS).populate('design', DESIGN_FIELDS);
-  return subsidies.map((l) => l.toJSON());
+  const list = (skip, max) => Subsidy.find(match)
+    .select('-logs')
+    .sort({ updatedAt: -1, _id: -1 })
+    .skip(skip)
+    .limit(max)
+    .populate('client', CLIENT_FIELDS)
+    .populate('design', DESIGN_FIELDS)
+    .then((rows) => rows.map((row) => row.toJSON()));
+  if (page === undefined && limit === undefined) return list(0, 1000);
+
+  const pagination = parsePagination({ page, limit }, { defaultLimit: 10, maxLimit: 100 });
+  const [items, total] = await Promise.all([list(pagination.skip, pagination.limit), Subsidy.countDocuments(match)]);
+  return { items, total, page: pagination.page, limit: pagination.limit };
 }
 
 export async function getSubsidyDoc(company, id) {

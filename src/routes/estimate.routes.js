@@ -10,7 +10,10 @@ const create = permissionOnly('proposals', 'create');
 const update = permissionOnly('proposals', 'update');
 const del = permissionOnly('proposals', 'delete');
 
-router.get('/', view, wrap((req) => svc.list(req.company, { q: req.query.q })));
+router.get('/', view, wrap((req) => {
+  const { q, page, limit } = req.query;
+  return svc.list(req.company, { q, page, limit });
+}));
 router.get('/:id', view, wrap((req) => svc.get(req.company, req.params.id)));
 router.post('/', create, wrap((req) => svc.create(req.company, req.user, req.body), 201));
 router.post('/:id/converted', create, wrap((req) => svc.markConverted(req.company, req.params.id, req.body?.design)));

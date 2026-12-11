@@ -81,6 +81,33 @@ test('the overview lists booked proposals and any proposal that has expenses', a
   assert.equal(await expenses.projectCount(company), ov.items.length); // the sidebar count is the list's length
 });
 
+test('expense pages report spending and budget counts across all matching projects', async () => {
+  await Design.updateOne({ _id: won._id }, { $set: { 'summary.cost': 100 } });
+  await expenses.create(company, staff, won.id, { amount: 120, reason: 'Cable' });
+  await expenses.create(company, staff, draft.id, { amount: 50, reason: 'Fuel' });
+  await expenses.setBudget(company, staff, draft.id, { amount: 80 });
+  const other = await Client.create({ company: company._id, name: 'Ravi Kumar' });
+  const otherDesign = await Design.create({ company: company._id, client: other._id, name: 'Other project', status: 'won' });
+  await expenses.create(company, staff, otherDesign.id, { amount: 999, reason: 'Tools' });
+
+  const filters = { q: 'sunil patil', limit: 1 };
+  const page1 = await expenses.overview(company, { ...filters, page: 1 });
+  const page2 = await expenses.overview(company, { ...filters, page: 2 });
+  for (const data of [page1, page2]) {
+    assert.equal(data.items.length, 1);
+    assert.equal(data.total, 2);
+    assert.equal(data.totalSpent, 170);
+    assert.equal(data.totalBudget, 180);
+    assert.equal(data.budgetedCount, 2);
+    assert.equal(data.proposalBudgetCount, 1);
+    assert.equal(data.overBudgetCount, 1);
+  }
+  assert.notEqual(page1.items[0].id, page2.items[0].id);
+  const all = await expenses.overview(company);
+  assert.equal(all.items.length, 3);
+  assert.equal(all.totalSpent, 1169);
+});
+
 test('edit, delete, other companies and deleting the proposal', async () => {
   const e = await expenses.create(company, staff, won.id, { amount: 100, reason: 'Cable' });
   assert.equal((await expenses.update(company, e.id, { amount: 120 })).amount, 120);

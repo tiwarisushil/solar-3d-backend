@@ -1,12 +1,12 @@
 // Installation projects: the company's steps for one accepted design, who does each step, and a log of
 // everything that happened. The company owner manages the whole project; agents work on their own steps.
-import { ROLES, STEP_PRIORITIES, STEP_STATUS } from '../constants/index.js';
+import { PROJECT_STATUS, ROLES, STEP_PRIORITIES, STEP_STATUS } from '../constants/index.js';
 import { hasPermission } from '../middlewares/auth.middleware.js';
 import { Client, Company, Design, Invoice, Product, Project, User } from '../models/index.js';
 import { resolveAgentRole, stepPriority } from './company.service.js';
 import { notifyAmcCompleted, notifyStepAssigned, notifyStepStatusChange } from './notification.service.js';
 import { badRequest, conflict, forbidden, notFound } from '../utils/HttpError.js';
-import { dateRangeOnField } from '../utils/listFilters.js';
+import { dateRangeOnField, escapeRe } from '../utils/listFilters.js';
 import { projectShowMatch } from './listPresets.js';
 import { parsePagination, toApiJSON, toApiJSONList } from '../utils/lean.js';
 import { pick } from '../utils/pick.js';
@@ -249,35 +249,54 @@ async function getOwn(company, id) {
 }
 
 /** Lists leave out the logs. Paginated: pass `page`/`limit` (defaults to a single bounded page). */
-export async function listProjects(company, user, { page, limit, from, to, show, q } = {}) {
-  const filter = { company: company._id };
+export async function listProjects(company, user, { page, limit, from, to, show, q, status, step, includeStepNames } = {}) {
+  const teamFilter = user ? await projectScopeFilter(user, company._id) : null;
+  const scope = { company: company._id, ...teamFilter };
+  const filter = { ...scope };
   const dateMatch = dateRangeOnField('updatedAt', from, to);
   if (dateMatch) Object.assign(filter, dateMatch);
-  // conditions go into $and: presets and the team scope are $or conditions, which Object.assign would overwrite
+  if (PROJECT_STATUS.includes(status)) filter.status = status;
+  // Presets and search can both contain $or conditions.
   const and = [];
   const preset = projectShowMatch(show);
   if (preset) and.push(preset);
-  if (user) {
-    const teamFilter = await projectScopeFilter(user, company._id);
-    if (teamFilter) and.push(teamFilter);
+  if (typeof step === 'string' && step.length > 0 && step.length <= 80) {
+    const openSteps = { $filter: { input: { $ifNull: ['$steps', []] }, cond: { $ne: ['$$this.status', 'done'] } } };
+    and.push({
+      $expr: {
+        $let: {
+          vars: { current: { $arrayElemAt: [openSteps, 0] } },
+          in: { $eq: ['$$current.name', { $literal: step }] },
+        },
+      },
+    });
   }
-  // ?q= : the job's proposal or client name (so pickers can find any job, not just the first page)
+  // Search the same fields as the installation list, including related proposal, client and assignee records.
   const term = String(q ?? '').trim().slice(0, 80);
   if (term) {
-    const re = new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-    const [designIds, clientIds] = await Promise.all([
-      Design.distinct('_id', { company: company._id, name: re }),
+    const re = new RegExp(escapeRe(term), 'i');
+    const [designIds, clientIds, assigneeIds] = await Promise.all([
+      Design.distinct('_id', { company: company._id, $or: [{ name: re }, { 'summary.address': re }] }),
       Client.distinct('_id', { company: company._id, name: re }),
+      User.distinct('_id', { company: company._id, role: ROLES.AGENT, name: re }),
     ]);
-    and.push({ $or: [{ design: { $in: designIds } }, { client: { $in: clientIds } }] });
+    and.push({
+      $or: [
+        { design: { $in: designIds } },
+        { client: { $in: clientIds } },
+        { 'steps.assignee': { $in: assigneeIds } },
+        { 'steps.role': re },
+      ],
+    });
   }
   if (and.length) filter.$and = and;
   const { page: p, limit: l, skip } = parsePagination({ page, limit });
-  const [items, total] = await Promise.all([
-    populate(Project.find(filter).select('-logs').sort({ updatedAt: -1 }).skip(skip).limit(l), ROLES.BRANCH).lean(),
+  const [items, total, stepNames] = await Promise.all([
+    populate(Project.find(filter).select('-logs').sort({ updatedAt: -1, _id: -1 }).skip(skip).limit(l), ROLES.BRANCH).lean(),
     Project.countDocuments(filter),
+    includeStepNames ? Project.distinct('steps.name', scope) : undefined,
   ]);
-  return { items: toApiJSONList(items), total, page: p, limit: l };
+  return { items: toApiJSONList(items), total, page: p, limit: l, ...(stepNames && { stepNames: stepNames.sort() }) };
 }
 
 /**

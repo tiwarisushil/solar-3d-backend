@@ -12,7 +12,10 @@ const create = permissionOnly('expenses', 'create');
 const update = permissionOnly('expenses', 'update');
 const del = permissionOnly('expenses', 'delete');
 
-router.get('/', view, wrap((req) => expenses.overview(req.company, { q: req.query.q })));
+router.get('/', view, wrap((req) => {
+  const { q, page, limit } = req.query;
+  return expenses.overview(req.company, { q, page, limit });
+}));
 router.get('/reasons', view, wrap((req) => expenses.listReasons(req.company)));
 router.put('/reasons', mastersOnly, validate(S.expenseReasonsSchema), wrap((req) => expenses.updateReasons(req.organization || req.company, req.body)));
 router.get('/analytics', view, wrap((req) => expenses.analytics(req.company, { months: req.query.months })));

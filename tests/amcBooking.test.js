@@ -55,6 +55,33 @@ test('an optional package can be booked several times, each booking its own visi
   assert.deepEqual(visits.map((v) => String(v.request)).sort(), design.amcRequests.map((r) => r.id).sort());
 });
 
+test('AMC pages filter across visits while keeping tracker counts and names independent of the page', async () => {
+  const staff = new mongoose.Types.ObjectId();
+  await book('AMC2', 3);
+  await book('AMC2', 5);
+  await book('AMC2', 8);
+  await reload();
+  project.amcVisits[0].assignee = staff;
+  project.amcVisits[0].assigneeName = 'Farah Khan';
+  project.amcVisits[1].assignee = staff;
+  await project.save();
+
+  const filters = { view: 'open', type: 'paid', q: 'vinod', name: 'AMC2', project: project.id, staff: String(staff), limit: 1 };
+  const first = await listAmcVisits(company, { ...filters, page: 1 });
+  const second = await listAmcVisits(company, { ...filters, page: 2 });
+  assert.equal(first.total, 2);
+  assert.equal(second.items.length, 1);
+  assert.notEqual(first.items[0].id, second.items[0].id);
+  assert.equal(second.counts.open, 3);
+  assert.equal(second.counts.to_assign, 1);
+  assert.equal(second.projectLabel, 'Rooftop');
+  assert.ok(second.amcNames.includes('AMC1'));
+  const own = await listAmcVisits(company, { agentId: staff, limit: 1 });
+  assert.equal(own.total, 2);
+  assert.equal(own.counts.open, 2);
+  assert.equal((await listAmcVisits(company, { limit: 1, staff: 'none' })).total, 1);
+});
+
 test('completing one booking leaves the others open, and a new booking after it is a new visit', async () => {
   await book('AMC2', 3);
   await reload();
