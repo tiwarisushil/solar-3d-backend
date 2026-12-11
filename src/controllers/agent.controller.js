@@ -4,7 +4,8 @@ import { canViewStaffOverview } from '../services/dataScope.service.js';
 import { forbidden } from '../utils/HttpError.js';
 
 export async function list(req, res) {
-  res.json(await agentService.listAgents(req.company));
+  const { page, limit } = req.query;
+  res.json(await agentService.listAgents(req.company, { page, limit }));
 }
 
 export async function analytics(req, res) {

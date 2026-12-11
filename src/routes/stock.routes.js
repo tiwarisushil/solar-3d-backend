@@ -37,8 +37,14 @@ stockRoutes.put('/units/:id/status', update, validate(S.unitStatusSchema), wrap(
 
 /** /api/suppliers */
 export const supplierRoutes = Router();
-supplierRoutes.get('/', view, wrap((req) => supplierService.list(req.company)));
-supplierRoutes.get('/:id/purchases', viewPurchases, wrap((req) => supplierService.purchases(req.company, req.params.id)));
+supplierRoutes.get('/', view, wrap((req) => {
+  const { page, limit, category } = req.query;
+  return supplierService.list(req.company, { page, limit, category });
+}));
+supplierRoutes.get('/:id/purchases', viewPurchases, wrap((req) => {
+  const { page, limit } = req.query;
+  return supplierService.purchases(req.company, req.params.id, { page, limit });
+}));
 supplierRoutes.post('/', create, validate(S.supplierSchema), wrap((req) => supplierService.create(req.company, req.body), 201));
 supplierRoutes.put('/:id', update, validate(S.supplierUpdateSchema), wrap((req) => supplierService.update(req.company, req.params.id, req.body)));
 supplierRoutes.delete('/:id', del, wrap(async (req) => {

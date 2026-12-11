@@ -13,6 +13,7 @@ import { cleanTransport, ewayBillService } from '../src/services/ewayBill.servic
 import { receiveStock, setUnitStatus } from '../src/services/stock.service.js';
 import { creditNoteService } from '../src/services/creditNote.service.js';
 import { receiptService } from '../src/services/receipt.service.js';
+import { ewayBillCreateSchema } from '../src/validation/schemas.js';
 
 let replSet;
 let company;
@@ -41,10 +42,11 @@ beforeEach(async () => {
   company = await Company.create({ name: 'Acme Solar' });
   const supplier = await Supplier.create({ company: company._id, name: 'Sunrise' });
   const category = await Category.create({ company: company._id, name: 'Solar' });
-  cable = await Product.create({ company: company._id, category: category._id, name: 'DC cable', unit: 'Metre', gstPercent: 18, hsnCode: '8544' });
-  panel = await Product.create({ company: company._id, category: category._id, name: 'Panel 540 Wp', unit: 'Nos', gstPercent: 12, isSerialized: true, hsnCode: '8541' });
+  cable = await Product.create({ company: company._id, category: category._id, name: 'DC cable', unit: 'Metre', gstPercent: 18, hsnCode: '8544', isActive: false });
+  panel = await Product.create({ company: company._id, category: category._id, name: 'Panel 540 Wp', unit: 'Nos', gstPercent: 12, isSerialized: true, hsnCode: '8541', isActive: false });
   await receiveStock(company, cable._id, { supplier: supplier.id, qtyReceived: 100, ...prices(100) });
   await receiveStock(company, panel._id, { supplier: supplier.id, serials: ['P-1', 'P-2', 'P-3'], ...prices(10000) });
+  await Product.updateMany({ _id: { $in: [cable._id, panel._id] } }, { $set: { isActive: true } });
   client = await Client.create({ company: company._id, name: 'Sunil Patil', phone: '9876543210' });
   design = await Design.create({ company: company._id, client: client._id, name: 'Patil bungalow', status: 'won', summary: { pricing: { total: 200000 }, cost: 200000 } });
 });
@@ -110,6 +112,32 @@ describe('e-way bills', () => {
     assert.equal((await ewayBillService.open(company, { client: walkIn.id })).length, 1);
     assert.equal((await ewayBillService.open(company, { design: design.id })).length, 0);
     await assert.rejects(ewayBillService.create(company, user, { lines: [{ productId: cable.id, qty: 2, priceType: 'retail' }] }), /Choose the client/);
+  });
+
+  test('a one-time bill saves the buyer and payment without adding a client', async () => {
+    const billTo = { name: 'Walk-in Buyer', company: 'Sunrise Electrical', phone: '9876543210', address: '12 Market Road', gstNumber: '27AAACB1234F1Z5' };
+    const lines = [{ productId: cable.id, qty: 2, priceType: 'retail' }];
+    assert.equal(ewayBillCreateSchema.safeParse({ billTo: { ...billTo, address: ' ' }, lines }).success, false);
+    assert.equal(ewayBillCreateSchema.safeParse({ billTo: { ...billTo, gstNumber: '' }, lines }).success, true);
+    assert.equal(ewayBillCreateSchema.safeParse({ billTo: { ...billTo, gstNumber: '27AAACB1234' }, lines }).success, false);
+    const body = ewayBillCreateSchema.parse({ billTo: { ...billTo, gstNumber: ' 27aaacb1234f1z5 ' }, lines, idempotencyKey: 'one-time-bill' });
+    await assert.rejects(ewayBillService.create(company, user, { ...body, client: client.id }), /Choose either/);
+    const created = await ewayBillService.create(company, user, body);
+    assert.equal((await ewayBillService.create(company, user, body)).id, created.id);
+    assert.equal(await Client.countDocuments({ company: company._id }), 1);
+    assert.equal((await Batch.findOne({ product: cable._id })).qtyRemaining, 98);
+    const saved = await ewayBillService.get(company, created.id);
+    assert.equal(saved.client, null);
+    assert.equal(saved.design, null);
+    assert.deepEqual(saved.billTo, billTo);
+    assert.equal((await ewayBillService.list(company)).items[0].billTo.name, billTo.name);
+    const payments = await Payment.find({ company: company._id, ewayBill: created.id });
+    assert.equal(payments.length, 1);
+    assert.equal(payments[0].client, null);
+    assert.equal(payments[0].amount, 236);
+    await ewayBillService.cancel(company, created.id);
+    assert.equal(await Payment.countDocuments({ company: company._id, ewayBill: created.id }), 0);
+    assert.equal((await Batch.findOne({ product: cable._id })).qtyRemaining, 100);
   });
 
   test('transport details are cleaned', () => {
@@ -291,6 +319,7 @@ describe('serial units on an open e-way bill', () => {
   test('a unit cannot be marked installed or returned by hand while its e-way bill is open', async () => {
     const e = await eway([{ productId: panel.id, serials: ['P-1'], priceType: 'retail' }]);
     const unit = await SerialUnit.findOne({ serialNo: 'P-1' });
+    await Product.updateOne({ _id: panel._id }, { $set: { isActive: false } });
     await assert.rejects(setUnitStatus(company, unit.id, { status: 'returned' }), /still open/);
     assert.equal((await SerialUnit.findById(unit.id)).status, 'sold');
     await ewayBillService.cancel(company, e.id);
@@ -302,6 +331,7 @@ describe('serial units on an open e-way bill', () => {
     const e = await eway([{ productId: panel.id, serials: ['P-2'], priceType: 'retail' }]);
     await billService.create(company, user, { design: design.id, ewayBills: [e.id], payment: paid() });
     const unit = await SerialUnit.findOne({ serialNo: 'P-2' });
+    await Product.updateOne({ _id: panel._id }, { $set: { isActive: false } });
     assert.equal((await setUnitStatus(company, unit.id, { status: 'returned' })).status, 'returned');
   });
 

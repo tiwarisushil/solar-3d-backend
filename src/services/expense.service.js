@@ -3,6 +3,7 @@
 import { DEFAULT_EXPENSE_REASONS, MAX_EXPENSE_REASONS } from '../constants/index.js';
 import { Design, Expense, ProjectBudget } from '../models/index.js';
 import { badRequest, notFound } from '../utils/HttpError.js';
+import { parsePagination } from '../utils/lean.js';
 import { objectId } from '../utils/validators.js';
 import { deleteFile } from './storage.service.js';
 
@@ -68,7 +69,7 @@ const proposalPrice = (design) => money(design.summary?.pricing?.total ?? design
 const proposalBudget = (design) => (design.status === 'won' && proposalPrice(design) > 0 ? { amount: proposalPrice(design), note: '', updatedByName: '', updatedAt: null, source: 'proposal' } : null);
 
 /** Per project: what was spent, how many entries, the latest one and the budget. Booked proposals and any with expenses or a budget. */
-async function projectRows(company) {
+async function projectRows(company, { limit = 1000 } = {}) {
   const [sums, budgets] = await Promise.all([
     Expense.aggregate([
       { $match: { company: company._id } },
@@ -82,8 +83,8 @@ async function projectRows(company) {
   const designs = await Design.find({ company: company._id, $or: [{ status: 'won' }, { _id: { $in: ids } }] })
     .select('name status client summary.address summary.cost summary.pricing.total')
     .populate('client', 'name')
-    .sort({ updatedAt: -1 })
-    .limit(1000);
+    .sort({ updatedAt: -1, _id: -1 })
+    .limit(limit);
   return designs.map((d) => {
     const s = byDesign.get(d.id);
     const spent = money(s?.spent);
@@ -112,14 +113,30 @@ export async function projectCount(company) {
     Expense.distinct('design', { company: company._id }),
     ProjectBudget.distinct('design', { company: company._id }),
   ]);
-  return Math.min(1000, await Design.countDocuments({ company: company._id, $or: [{ status: 'won' }, { _id: { $in: [...spentOn, ...budgeted] } }] }));
+  return Design.countDocuments({ company: company._id, $or: [{ status: 'won' }, { _id: { $in: [...spentOn, ...budgeted] } }] });
 }
 
 /** Every booked proposal (and any other that has expenses or a budget) with what has been spent on it. */
-export async function overview(company, { q } = {}) {
+export async function overview(company, { q, page, limit } = {}) {
   const term = String(q ?? '').trim().toLowerCase().slice(0, 100);
-  const items = (await projectRows(company)).filter((r) => !term || `${r.name} ${r.client?.name || ''} ${r.address}`.toLowerCase().includes(term));
-  return { items, totalSpent: money(items.reduce((a, r) => a + r.spent, 0)), totalBudget: money(items.reduce((a, r) => a + (r.budget || 0), 0)) };
+  const items = (await projectRows(company, { limit: 0 })).filter((r) => !term || `${r.name} ${r.client?.name || ''} ${r.address}`.toLowerCase().includes(term));
+  const totalSpent = money(items.reduce((a, r) => a + r.spent, 0));
+  const totalBudget = money(items.reduce((a, r) => a + (r.budget ?? 0), 0));
+  if (page === undefined && limit === undefined) return { items, totalSpent, totalBudget };
+
+  const pagination = parsePagination({ page, limit }, { defaultLimit: 10, maxLimit: 100 });
+  const budgeted = items.filter((r) => r.budget !== null);
+  return {
+    items: items.slice(pagination.skip, pagination.skip + pagination.limit),
+    total: items.length,
+    page: pagination.page,
+    limit: pagination.limit,
+    totalSpent,
+    totalBudget,
+    budgetedCount: budgeted.length,
+    proposalBudgetCount: budgeted.filter((r) => r.budgetSource === 'proposal').length,
+    overBudgetCount: budgeted.filter((r) => r.spent > r.budget).length,
+  };
 }
 
 /** One proposal with its expenses (newest first), budget and profit / loss against it. */

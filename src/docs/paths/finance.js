@@ -207,6 +207,12 @@ const pageOf = (item) => ({
   },
 });
 
+const supplierPageParams = [
+  q('page', { type: 'integer', minimum: 1, default: 1 }, 'Page number.'),
+  q('limit', { type: 'integer', minimum: 1, maximum: 100, default: 10 }, 'Rows per page.'),
+];
+const unpagedOrPage = (item) => ({ oneOf: [{ type: 'array', items: item }, pageOf(item)] });
+
 const legacyBillSchema = {
   type: 'object',
   description: 'An older tax invoice (Mongo model Bill). Numbered with the company invoice sequence (`billNo`). New sales do not create these. Status `paid` (not yet on an Invoice row), `invoiced`, or `void`.',
@@ -1204,10 +1210,10 @@ Object.assign(billing, {
       'supplierList',
       'Suppliers',
       'List suppliers',
-      `${STOCK_VIEW}\n\nEvery supplier of this branch, name A to Z. Not paged: the body is an array. \`categories\` are product-category ids. No search query.`,
+      `${STOCK_VIEW}\n\nEvery supplier of this branch, name A to Z. Supply page or limit for a page and matching count. Without either parameter, returns an array. \`categories\` are product-category ids.`,
+      [q('category', oid, 'Filter by product category.'), ...supplierPageParams],
       null,
-      null,
-      done(200, 'Array of suppliers.', { type: 'array', items: supplierSchema }, [{ id: '665f1c2a3b4d5e6f7a8b9c06', company: '665f1c2a3b4d5e6f7a8b9c01', name: 'Acme Solar', phone: '9876543210', email: 'orders@acme.example', gstNumber: '27ABCDE1234F1Z5', address: 'Pune', notes: '', categories: [], createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' }]),
+      done(200, 'Suppliers.', unpagedOrPage(supplierSchema), [{ id: '665f1c2a3b4d5e6f7a8b9c06', company: '665f1c2a3b4d5e6f7a8b9c01', name: 'Acme Solar', phone: '9876543210', email: 'orders@acme.example', gstNumber: '27ABCDE1234F1Z5', address: 'Pune', notes: '', categories: [], createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' }]),
     ),
     post: op(
       'supplierCreate',
@@ -1267,19 +1273,16 @@ Object.assign(billing, {
       'supplierPurchases',
       'Suppliers',
       'List stock received from a supplier',
-      `${STOCK_MOUNT} Staff need Inventory \u203a View or Finances \u203a View (Installations \u203a View all is not enough). 403 names those two.\n\nBatches bought from this supplier, newest \`receivedDate\` first, at most 500. Not the billing bills. \`purchasePrice\` is per unit. \`billUrl\` is \`/uploads/...\` or empty. Unknown supplier: 404 \`Supplier not found\`.`,
-      [pathId('id', 'Supplier id.')],
+      `${STOCK_MOUNT} Staff need Inventory \u203a View or Finances \u203a View (Installations \u203a View all is not enough). 403 names those two.\n\nBatches bought from this supplier, newest \`receivedDate\` first. Provide page or limit to receive a page and count. Without either parameter the array is capped at 500 rows. Not the billing bills. \`purchasePrice\` is per unit. \`billUrl\` is \`/uploads/...\` or empty. Unknown supplier: 404 \`Supplier not found\`.`,
+      [pathId('id', 'Supplier id.'), ...supplierPageParams],
       null,
-      done(200, 'Array of purchase rows, max 500.', {
-        type: 'array',
-        items: {
-          type: 'object',
-          properties: {
-            id: oid, productId: oid, productName: { type: 'string' }, unit: { type: 'string' }, batchNo: { type: 'string' },
-            receivedDate: iso, qtyReceived: { type: 'number' }, qtyRemaining: { type: 'number' }, purchasePrice: money, billUrl: { type: 'string' }, billName: { type: 'string' },
-          },
+      done(200, 'Purchase rows.', unpagedOrPage({
+        type: 'object',
+        properties: {
+          id: oid, productId: oid, productName: { type: 'string' }, unit: { type: 'string' }, batchNo: { type: 'string' },
+          receivedDate: iso, qtyReceived: { type: 'number' }, qtyRemaining: { type: 'number' }, purchasePrice: money, billUrl: { type: 'string' }, billName: { type: 'string' },
         },
-      }, [{ id: '665f1c2a3b4d5e6f7a8b9c05', productId: '665f1c2a3b4d5e6f7a8b9c04', productName: '550 W panel', unit: 'Nos', batchNo: 'LOT-12', receivedDate: '2026-11-20T00:00:00.000Z', qtyReceived: 10, qtyRemaining: 8, purchasePrice: 8000, billUrl: '', billName: '' }], N),
+      }), [{ id: '665f1c2a3b4d5e6f7a8b9c05', productId: '665f1c2a3b4d5e6f7a8b9c04', productName: '550 W panel', unit: 'Nos', batchNo: 'LOT-12', receivedDate: '2026-11-20T00:00:00.000Z', qtyReceived: 10, qtyRemaining: 8, purchasePrice: 8000, billUrl: '', billName: '' }], N),
     ),
   },
   '/api/expenses': {
@@ -1287,13 +1290,27 @@ Object.assign(billing, {
       'expenseOverview',
       'Expenses',
       'List projects with spend and budget',
-      `${EXP_MOUNT} ${perm('expenses', 'view', 'Expenses \u203a View')}\n\nBooked proposals, plus any other proposal that already has an expense or a budget, newest update first, at most 1000. Not paged. \`q\` is a case-insensitive substring of the proposal name, client name, or address (trimmed, first 100 characters; not a regex).\n\n\`spent\` is the sum of expense amounts. \`budget\` is a saved budget, else the Booked proposal price when that price is above 0, else null. \`budgetSource\` is \`set\`, \`proposal\`, or null. \`budgetUsed\` is spent / budget \u00d7 100 to one decimal, or null when there is no positive budget. \`profit\` is budget \u2212 spent (negative means over budget), or null when there is no budget. \`totalSpent\` and \`totalBudget\` sum the rows after the search (a null budget counts as 0 in \`totalBudget\`).`,
-      [q('q', { type: 'string' }, 'Search proposal name, client name, or address. First 100 characters.')],
+      `${EXP_MOUNT} ${perm('expenses', 'view', 'Expenses \u203a View')}\n\nBooked proposals, plus any other proposal that already has an expense or a budget, newest update first, with an unpaged list when neither page nor limit is supplied. With either parameter, the response includes the page of items, page number, limit, matching project count, and budget counts for all matching projects. \`q\` is a case-insensitive substring of the proposal name, client name, or address (trimmed, first 100 characters; not a regex).\n\n\`spent\` is the sum of expense amounts. \`budget\` is a saved budget, else the Booked proposal price when that price is above 0, else null. \`budgetSource\` is \`set\`, \`proposal\`, or null. \`budgetUsed\` is spent / budget \u00d7 100 to one decimal, or null when there is no positive budget. \`profit\` is budget \u2212 spent (negative means over budget), or null when there is no budget. \`totalSpent\` and \`totalBudget\` sum all matching projects across pages (a null budget counts as 0 in \`totalBudget\`).`,
+      [
+        q('q', { type: 'string' }, 'Search proposal name, client name, or address. First 100 characters.'),
+        q('page', { type: 'integer', minimum: 1, default: 1 }, 'Page number.'),
+        q('limit', { type: 'integer', minimum: 1, maximum: 100, default: 10 }, 'Projects per page.'),
+      ],
       null,
       done(200, 'Matching projects plus the two totals.', {
         type: 'object',
         required: ['items', 'totalSpent', 'totalBudget'],
-        properties: { items: { type: 'array', items: projectMoney }, totalSpent: money, totalBudget: money },
+        properties: {
+          items: { type: 'array', items: projectMoney },
+          totalSpent: money,
+          totalBudget: money,
+          total: { type: 'integer', description: 'Number of matching projects, when paged.' },
+          page: { type: 'integer', minimum: 1 },
+          limit: { type: 'integer', minimum: 1, maximum: 100 },
+          budgetedCount: { type: 'integer', description: 'Matching projects with a budget, when paged.' },
+          proposalBudgetCount: { type: 'integer', description: 'Matching projects using the proposal price as their budget, when paged.' },
+          overBudgetCount: { type: 'integer', description: 'Matching projects over budget, when paged.' },
+        },
       }, {
         items: [{ id: '665f1c2a3b4d5e6f7a8b9c02', name: '12 kW rooftop \u2014 Sharma', status: 'won', address: 'Nashik', client: { id: '665f1c2a3b4d5e6f7a8b9c03', name: 'Sharma' }, spent: 2500, count: 1, lastExpenseOn: '2026-11-22T00:00:00.000Z', budget: 180000, budgetSource: 'set', budgetUsed: 1.4, profit: 177500 }],
         totalSpent: 2500, totalBudget: 180000,

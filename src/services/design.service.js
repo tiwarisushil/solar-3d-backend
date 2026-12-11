@@ -416,8 +416,13 @@ export async function deleteStaleDraftDesigns(days = 30) {
 }
 
 /** Every quotation PDF downloaded for this design, newest first (without the heavy `data`/`summary` snapshots). */
-export function listDesignVersions(company, id) {
-  return DesignVersion.find({ company: company._id, design: objectId(id, 'Design') }).select('-data').sort({ createdAt: -1 }).populate('createdBy', 'name email');
+export async function listDesignVersions(company, id, { page, limit } = {}) {
+  const match = { company: company._id, design: objectId(id, 'Design') };
+  const query = DesignVersion.find(match).select('-data').sort({ createdAt: -1, _id: -1 }).populate('createdBy', 'name email');
+  if (page === undefined && limit === undefined) return query;
+  const pagination = parsePagination({ page, limit }, { defaultLimit: 10, maxLimit: 100 });
+  const [items, total] = await Promise.all([query.skip(pagination.skip).limit(pagination.limit), DesignVersion.countDocuments(match)]);
+  return { items, total, page: pagination.page, limit: pagination.limit };
 }
 
 export async function getDesignVersion(company, designId, versionId) {

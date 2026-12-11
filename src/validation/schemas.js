@@ -523,6 +523,13 @@ const billServiceSchema = obj({
 
 export const ewayBillCreateSchema = obj({
   ...chainParty,
+  billTo: obj({
+    name: f.textRequired(120, 'Name'),
+    company: f.textOptional(120, 'Company name'),
+    phone: f.textRequired(40, 'Phone'),
+    address: f.textRequired(400, 'Address'),
+    gstNumber: f.gstinOptional,
+  }).optional(),
   lines: z.array(ewayLineSchema).max(100, 'Up to 100 lines').optional(),
   services: z.array(billServiceSchema).max(50, 'Up to 50 services on a bill').optional(),
   withGst: z.boolean().optional(),

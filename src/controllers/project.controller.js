@@ -78,7 +78,8 @@ export async function attachAmcPartsInvoicePdfMine(req, res) {
 }
 
 export async function amcVisits(req, res) {
-  res.json(await listAmcVisits(req.company));
+  const { page, limit, view, q, type, name, staff, project } = req.query;
+  res.json(await listAmcVisits(req.company, { page, limit, view, q, type, name, staff, project }));
 }
 
 export async function stepBoard(req, res) {
@@ -90,7 +91,8 @@ export async function stepBoardMine(req, res) {
 }
 
 export async function amcVisitsMine(req, res) {
-  res.json(await listAmcVisits({ _id: req.user.company }, { agentId: req.user._id }));
+  const { page, limit, view, q, type, name, staff, project } = req.query;
+  res.json(await listAmcVisits({ _id: req.user.company }, { agentId: req.user._id, page, limit, view, q, type, name, staff, project }));
 }
 
 export async function assignAmcVisit(req, res) {
@@ -113,6 +115,9 @@ export async function list(req, res) {
     to: req.query.to,
     show: req.query.show,
     q: req.query.q,
+    status: req.query.status,
+    step: req.query.step,
+    includeStepNames: req.query.stepNames === '1',
   }));
 }
 

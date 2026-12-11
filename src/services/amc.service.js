@@ -2,6 +2,7 @@
 import { Company, Design, Project, User } from '../models/index.js';
 import { OPEN_DESIGN_STATUS, ROLES } from '../constants/index.js';
 import { badRequest, notFound } from '../utils/HttpError.js';
+import { parsePagination } from '../utils/lean.js';
 import { objectId } from '../utils/validators.js';
 import { cleanRichText } from '../utils/richText.js';
 import { notifyAmcAssigned, notifyAmcRequested, notifyAmcUpcoming } from './notification.service.js';
@@ -734,10 +735,10 @@ function visitRow(project, v, now) {
 
 /**
  * Every AMC visit as one row: free visits scheduled from the installation date and paid visits the client booked.
- * With `agentId`: visits assigned to that staff member, plus unassigned free visits on sites where they hold a step.
+ * With `agentId`: visits assigned to that staff member.
  * Company-wide it also lists bookings whose installation has not started (nothing to assign yet).
  */
-export async function listAmcVisits(company, { agentId } = {}) {
+export async function listAmcVisits(company, { agentId, page, limit, view, q, type, name, staff, project } = {}) {
   const co = company?.amcTemplates ? company : await Company.findById(company._id).select('amcTemplates');
   const match = agentId
     ? { company: company._id, 'amcVisits.assignee': agentId }
@@ -797,13 +798,48 @@ export async function listAmcVisits(company, { agentId } = {}) {
 
   items.sort((a, b) => {
     if ((a.status === 'completed') !== (b.status === 'completed')) return a.status === 'completed' ? 1 : -1;
-    if (a.status === 'completed') return new Date(b.completedAt || 0) - new Date(a.completedAt || 0);
+    if (a.status === 'completed') return new Date(b.completedAt || 0) - new Date(a.completedAt || 0) || a.id.localeCompare(b.id);
     const ta = a.dueDate ? new Date(a.dueDate).getTime() : Number.MAX_SAFE_INTEGER;
     const tb = b.dueDate ? new Date(b.dueDate).getTime() : Number.MAX_SAFE_INTEGER;
-    return ta - tb;
+    return ta - tb || a.id.localeCompare(b.id);
   });
   // every AMC on the company's schedule, so a newly created one can be filtered on before it has any visit
-  return { items, total: items.length, amcNames: (co?.amcTemplates || []).map((t) => t.name).filter(Boolean), amcTemplates: (co?.amcTemplates || []).map((t) => ({ name: t.name, kind: amcKind(t.kind) })) };
+  const amcTemplates = (co?.amcTemplates || []).map((t) => ({ name: t.name, kind: amcKind(t.kind) }));
+  const templateNames = amcTemplates.map((t) => t.name).filter(Boolean);
+  if (page === undefined && limit === undefined) return { items, total: items.length, amcNames: templateNames, amcTemplates };
+
+  const views = {
+    open: (v) => v.status !== 'completed',
+    to_assign: (v) => views.open(v) && (v.needsInstallation || !v.assignee),
+    week: (v) => views.open(v) && v.booked && v.daysLeft != null && v.daysLeft >= 0 && v.daysLeft <= 7,
+    overdue: (v) => views.open(v) && v.booked && v.daysLeft != null && v.daysLeft < 0,
+    reassigned: (v) => v.reassigned,
+    done: (v) => !views.open(v),
+    today: (v) => views.open(v) && v.booked && v.daysLeft === 0,
+    due: (v) => views.today(v) || views.overdue(v),
+  };
+  const counts = Object.fromEntries(['open', 'to_assign', 'week', 'overdue', 'reassigned', 'done'].map((key) => [key, items.filter(views[key]).length]));
+  const selected = Object.hasOwn(views, view) ? views[view] : null;
+  const term = String(q ?? '').trim().toLowerCase().slice(0, 120);
+  const matching = items.filter((v) => {
+    if (selected && !selected(v)) return false;
+    if (project && v.projectId !== project) return false;
+    if (name && v.name !== name) return false;
+    if ((type === 'free' && !v.free) || (type === 'paid' && v.free)) return false;
+    if (staff && (staff === 'none' ? v.assignee : v.assignee?.id !== staff)) return false;
+    return !term || [v.name, v.client?.name, v.client?.phone, v.design?.name, v.design?.address, v.assignee?.name].filter(Boolean).join(' ').toLowerCase().includes(term);
+  });
+  const pagination = parsePagination({ page, limit }, { defaultLimit: 10, maxLimit: 100 });
+  return {
+    items: matching.slice(pagination.skip, pagination.skip + pagination.limit),
+    total: matching.length,
+    page: pagination.page,
+    limit: pagination.limit,
+    counts,
+    amcNames: [...new Set([...templateNames, ...items.map((v) => v.name).filter(Boolean)])],
+    amcTemplates,
+    projectLabel: project ? items.find((v) => v.projectId === project)?.design?.name : undefined,
+  };
 }
 
 /** Assign (or reassign) staff to one visit. Staff mark it completed once they have done it. */

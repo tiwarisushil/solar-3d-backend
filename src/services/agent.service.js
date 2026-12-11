@@ -4,6 +4,7 @@ import { ROLES } from '../constants/index.js';
 import { isPermission, normalizePermissions } from '../constants/permissions.js';
 import { Company, Project, Role, User } from '../models/index.js';
 import { badRequest, conflict, notFound } from '../utils/HttpError.js';
+import { parsePagination } from '../utils/lean.js';
 import { hashPassword } from '../utils/password.js';
 import { pick } from '../utils/pick.js';
 import { email as validEmail, objectId, password as validPassword } from '../utils/validators.js';
@@ -120,13 +121,26 @@ export async function getAgent(company, id) {
 }
 
 /** Agents with their current workload and recent completions. */
-export async function listAgents(company) {
-  const [agents, stats, roleMap] = await Promise.all([
-    User.find({ company: company._id, role: ROLES.AGENT }).sort({ createdAt: -1 }),
+export async function listAgents(company, { page, limit } = {}) {
+  const match = { company: company._id, role: ROLES.AGENT };
+  const paged = page !== undefined || limit !== undefined;
+  const query = User.find(match).sort({ createdAt: -1, _id: -1 });
+  const pagination = parsePagination({ page, limit }, { defaultLimit: 10, maxLimit: 100 });
+  if (paged) query.skip(pagination.skip).limit(pagination.limit);
+  const [agents, stats, roleMap, ids] = await Promise.all([
+    query,
     agentStats(company._id),
     rolesById(company._id),
+    paged ? User.distinct('_id', match) : undefined,
   ]);
-  return agents.map((a) => agentPayload(a, stats.get(a.id) || NO_STATS, roleMap));
+  const items = agents.map((a) => agentPayload(a, stats.get(a.id) || NO_STATS, roleMap));
+  if (!paged) return items;
+  const totals = { ...NO_STATS };
+  for (const id of ids) {
+    const row = stats.get(String(id));
+    if (row) for (const key of Object.keys(totals)) totals[key] += row[key];
+  }
+  return { items, total: ids.length, page: pagination.page, limit: pagination.limit, stats: totals };
 }
 
 export async function createAgent(company, body) {

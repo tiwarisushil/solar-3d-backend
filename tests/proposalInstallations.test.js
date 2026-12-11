@@ -10,8 +10,8 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 
 process.env.S3_BUCKET = '';
 
-const { Company, User, Client, Design, Project, Loan, Subsidy } = await import('../src/models/index.js');
-const { duplicateDesign, listDesigns } = await import('../src/services/design.service.js');
+const { Company, User, Client, Design, DesignVersion, Project, Loan, Subsidy } = await import('../src/models/index.js');
+const { duplicateDesign, listDesigns, listDesignVersions } = await import('../src/services/design.service.js');
 const { startProject, listProjects } = await import('../src/services/project.service.js');
 const { syncDesignAmcRequestsToProject } = await import('../src/services/amc.service.js');
 
@@ -94,6 +94,32 @@ test('any job can be found by its proposal or client name', async () => {
   assert.deepEqual(await names('(shed)'), ['Factory (shed)']); // typed characters are text, not a pattern
 });
 
+test('installation pages apply status, current step and search before counting or returning rows', async () => {
+  const { company, owner, client } = await setup();
+  const agent = await User.create({ email: 'farah@x.test', name: 'Farah Khan', passwordHash: 'x', role: 'agent', company: company._id });
+  const designs = await Design.create(['East', 'West', 'South', 'North'].map((name) => ({
+    company: company._id, client: client._id, name, status: 'won', summary: { address: 'Main Road' },
+  })));
+  const survey = { name: 'Survey', status: 'done', assignee: agent._id, role: 'Technician' };
+  const install = { name: '$Mount', status: 'pending' };
+  const tasks = await Project.create([
+    { design: designs[0]._id, status: 'active', steps: [survey, install] },
+    { design: designs[1]._id, status: 'active', steps: [survey, install] },
+    { design: designs[2]._id, status: 'active', steps: [survey, { name: 'Custom step' }, install] },
+    { design: designs[3]._id, status: 'completed', steps: [survey] },
+  ].map((row) => ({ ...row, company: company._id, client: client._id })));
+  await Project.collection.updateMany({ company: company._id }, { $set: { updatedAt: new Date(0) } });
+
+  const filters = { q: 'farah', status: 'active', step: '$Mount', limit: 1, includeStepNames: true };
+  const page1 = await listProjects(company, owner, { ...filters, page: 1 });
+  const page2 = await listProjects(company, owner, { ...filters, page: 2 });
+  assert.deepEqual([page1.total, page2.total], [2, 2]);
+  assert.deepEqual([page1.items[0].id, page2.items[0].id], [tasks[1].id, tasks[0].id]);
+  assert.deepEqual(page2.stepNames, ['$Mount', 'Custom step', 'Survey']);
+  assert.equal((await listProjects(company, owner, { q: 'main road', status: 'completed' })).total, 1);
+  assert.equal((await listProjects(company, owner, { q: 'technician' })).total, 4);
+});
+
 test('a restarted installation never reopens an AMC booking that was already carried out', async () => {
   const { company, client } = await setup();
   const design = await Design.create({
@@ -107,4 +133,17 @@ test('a restarted installation never reopens an AMC booking that was already car
   syncDesignAmcRequestsToProject(design, project, { amcTemplates: [{ name: 'Deep clean', kind: 'optional', price: 1500 }] });
   assert.equal(project.amcVisits.length, 1); // only the open booking
   assert.equal(project.amcVisits[0].workflowStatus, 'requested');
+});
+
+test('proposal versions can be listed by page without dropping earlier snapshots', async () => {
+  const { company, owner, client } = await setup();
+  const design = await Design.create({ company: company._id, client: client._id, name: 'Rooftop', status: 'won' });
+  await DesignVersion.create(['old.pdf', 'new.pdf'].map((pdfName) => ({
+    company: company._id, design: design._id, createdBy: owner._id, pdfName, data: { snapshot: true },
+  })));
+  const second = await listDesignVersions(company, design.id, { page: 2, limit: 1 });
+  assert.equal(second.total, 2);
+  assert.deepEqual(second.items.map((row) => row.pdfName), ['old.pdf']);
+  assert.equal(second.items[0].data, undefined);
+  assert.equal((await listDesignVersions(company, design.id)).length, 2);
 });

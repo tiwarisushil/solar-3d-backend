@@ -5,6 +5,17 @@ import { schemaOptions, text } from './schemaOptions.js';
 
 const ObjectId = mongoose.Schema.Types.ObjectId;
 
+const billToSchema = new mongoose.Schema(
+  {
+    name: text(120, { required: true }),
+    company: text(120),
+    phone: text(40, { required: true }),
+    address: text(400, { required: true }),
+    gstNumber: text(20, { uppercase: true }),
+  },
+  { _id: false },
+);
+
 const serviceSchema = new mongoose.Schema(
   {
     chargeId: { type: ObjectId, ref: 'InstallationCharge', default: null },
@@ -40,14 +51,15 @@ const transportSchema = new mongoose.Schema(
  * Shown to users as the BILL (since 2026-11-03; numbered BILL-0001…). The model kept its name so stored data needs no migration.
  * Goods leaving stock for a client: the first document of the sale chain (e-way bill → bill → invoice). Its lines are
  * taken from stock when it is created (stock.service.js allocateInvoiceLines) and priced from their batches; `pricing`
- * is frozen then. Hangs on a booked proposal (`design`) or, for a sale with no proposal, on the client alone.
+ * is frozen then. The recipient is a booked proposal's client, an existing client, or the buyer saved in `billTo`.
  * `ewayNo` is the company's own running number; `govtEwayNo` the 12-digit number from the GST portal, if generated.
  */
 const ewayBillSchema = new mongoose.Schema(
   {
     company: { type: ObjectId, ref: 'Company', required: true, index: true },
     design: { type: ObjectId, ref: 'Design', default: null, index: true },
-    client: { type: ObjectId, ref: 'Client', required: true, index: true },
+    client: { type: ObjectId, ref: 'Client', required() { return !this.billTo; }, default: null, index: true },
+    billTo: { type: billToSchema, default: null },
     ewayNo: { type: String, required: true },
     govtEwayNo: text(12),
     issuedOn: { type: Date, default: Date.now },

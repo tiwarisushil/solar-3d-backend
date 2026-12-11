@@ -51,6 +51,36 @@ test('one client can have a subsidy on each of several proposals', async () => {
   assert.equal((await listSubsidies(company)).length, 2);
 });
 
+test('subsidy pages count all filtered results and keep a stable order when update dates match', async () => {
+  const subsidy = { enabled: true, central: 78000 };
+  const first = await proposal({ name: 'Rooftop East', subsidy });
+  const second = await proposal({ name: 'Rooftop West', subsidy });
+  const rejected = await proposal({ name: 'Rooftop North', subsidy });
+  await proposal({ name: 'Carport', subsidy });
+  const other = await Company.create({ name: 'Other Solar' });
+  const otherClient = await Client.create({ company: other._id, name: 'Ravi Kumar' });
+  await createDesign(other, owner, { client: otherClient.id, type: 'quick', name: 'Rooftop South', subsidy });
+  await Subsidy.updateOne({ design: rejected.id }, { status: 'rejected' });
+  await Subsidy.collection.updateMany({}, { $set: { updatedAt: new Date(0) } });
+
+  const filters = { q: ' rooftop ', status: 'in_progress', limit: 1 };
+  const page1 = await listSubsidies(company, { ...filters, page: 1 });
+  const page2 = await listSubsidies(company, { ...filters, page: 2 });
+  const page3 = await listSubsidies(company, { ...filters, page: 3 });
+  assert.deepEqual([page1.total, page2.total, page3.total], [2, 2, 2]);
+  assert.equal(page2.page, 2);
+  assert.equal(page2.limit, 1);
+  assert.equal(page1.items[0].design.id, second.id);
+  assert.equal(page2.items[0].design.id, first.id);
+  assert.equal(page2.items[0].client.name, 'Ravi Kumar');
+  assert.equal(page2.items[0].logs, undefined);
+  assert.deepEqual(page3.items, []);
+
+  const byClient = await listSubsidies(company, { q: 'ravi kumar', limit: 1 });
+  assert.equal(byClient.total, 4);
+  assert.equal(byClient.items.length, 1);
+});
+
 test('turning the option on later opens the subsidy; off removes it only while untouched', async () => {
   const d = await proposal();
   await updateDesign(company, owner, d.id, { subsidy: { enabled: true, central: 78000, state: 0 } });

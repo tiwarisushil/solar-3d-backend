@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { after, before, beforeEach, test } from 'node:test';
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { Company } from '../src/models/index.js';
+import { Company, Estimate } from '../src/models/index.js';
 import { estimateService as svc } from '../src/services/estimate.service.js';
 
 let server;
@@ -41,6 +41,23 @@ test('totals are worked out by the server, with and without GST', async () => {
   const plain = await svc.update(company, e.id, body({ withGst: false }));
   assert.equal(plain.gstTotal, 0);
   assert.equal(plain.total, 14200);
+});
+
+test('estimate pages search all clients by name or phone within the company', async () => {
+  const first = await svc.create(company, user, body({ client: { name: 'Ravi Kumar', phone: '55501' } }));
+  const second = await svc.create(company, user, body({ client: { name: 'Asha Rao', phone: '55502' } }));
+  await svc.create(company, user, body({ client: { name: 'Other Buyer', phone: '98401' } }));
+  const other = await Company.create({ name: 'Other Solar' });
+  await svc.create(other, user, body({ client: { name: 'Other Branch', phone: '55503' } }));
+  await Estimate.collection.updateMany({}, { $set: { createdAt: new Date(0) } });
+
+  const page1 = await svc.list(company, { q: '555', page: 1, limit: 1 });
+  const page2 = await svc.list(company, { q: '555', page: 2, limit: 1 });
+  assert.deepEqual([page1.total, page2.total], [2, 2]);
+  assert.deepEqual([page2.page, page2.limit], [2, 1]);
+  assert.deepEqual([page1.items[0].id, page2.items[0].id], [second.id, first.id]);
+  assert.equal(page2.items[0].toJSON().lines, undefined);
+  assert.equal((await svc.list(company, { q: 'ravi', page: 1 })).total, 1);
 });
 
 test('combined groups survive a reload and replace member prices once', async () => {

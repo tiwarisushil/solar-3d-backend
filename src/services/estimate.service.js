@@ -1,5 +1,7 @@
 import { Design, Estimate } from '../models/index.js';
 import { badRequest, notFound } from '../utils/HttpError.js';
+import { parsePagination } from '../utils/lean.js';
+import { escapeRe } from '../utils/listFilters.js';
 import { objectId } from '../utils/validators.js';
 
 const MAX_LINES = 100;
@@ -74,12 +76,24 @@ function clean(body) {
 
 export const estimateService = {
   /** Newest first, without the lines. */
-  async list(company, { q } = {}) {
+  async list(company, { q, page, limit } = {}) {
     const match = { company: company._id };
     const needle = str(q, 80);
-    if (needle) match['client.name'] = { $regex: needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' };
-    const rows = await Estimate.find(match).select('-lines -pricingGroups').sort({ createdAt: -1 }).limit(500).populate('design', 'name'); // a deleted proposal reads as none
-    return rows;
+    if (needle) {
+      const re = { $regex: escapeRe(needle), $options: 'i' };
+      match.$or = [{ 'client.name': re }, { 'client.phone': re }];
+    }
+    const list = (skip, max) => Estimate.find(match)
+      .select('-lines -pricingGroups')
+      .sort({ createdAt: -1, _id: -1 })
+      .skip(skip)
+      .limit(max)
+      .populate('design', 'name'); // a deleted proposal reads as none
+    if (page === undefined && limit === undefined) return list(0, 500);
+
+    const pagination = parsePagination({ page, limit }, { defaultLimit: 10, maxLimit: 100 });
+    const [items, total] = await Promise.all([list(pagination.skip, pagination.limit), Estimate.countDocuments(match)]);
+    return { items, total, page: pagination.page, limit: pagination.limit };
   },
 
   async get(company, id) {
