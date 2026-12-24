@@ -7,11 +7,13 @@ import { hashPassword, verifyPassword } from '../utils/password.js';
 import { pick } from '../utils/pick.js';
 import { signToken } from '../utils/token.js';
 import { objectId, password as validPassword } from '../utils/validators.js';
+import { parseLoginIdentifier } from '../validation/common.js';
 import { newSessionId, openLimitedSession, registerSession, revokeAllCompanySessions, revokeSession, revokeUserSessions } from './session.service.js';
 import { ownerCompanyView } from '../utils/companyView.js';
 import { resolvePermissions } from './permission.service.js';
 import { applyOrganizationMasters, branchWithMasters, loadOrganizationForBranch } from './tenant.service.js';
 
+const WRONG_LOGIN = 'Incorrect email / phone number or password';
 const attempts = new Map();
 const WINDOW = 15 * 60 * 1000;
 const MAX_FAILURES = 8;
@@ -77,29 +79,41 @@ async function resolveLoginBranch(user) {
   return Company.findById(user.company);
 }
 
-export async function login({ email, password, ip, userAgent, replaceSessions = false }) {
-  email = String(email ?? '').trim().toLowerCase();
+/**
+ * The account an email or phone number signs in to. A phone number signs in staff only, and only when exactly one
+ * staff account has it (older accounts could share a number: those people use their email).
+ */
+async function findLoginUser(id) {
+  if (!id) return null;
+  if (id.email) return User.findOne({ email: id.email });
+  const matches = await User.find({ role: ROLES.AGENT, phone: id.phone }).limit(2);
+  return matches.length === 1 ? matches[0] : null;
+}
+
+export async function login({ identifier, password, ip, userAgent, replaceSessions = false }) {
+  identifier = String(identifier ?? '').trim();
   password = String(password ?? '');
-  if (!email || !password) throw badRequest('Email and password are required');
-  const key = `${ip}|${email}`;
+  if (!identifier || !password) throw badRequest('Enter your email or phone number, and your password');
+  const id = parseLoginIdentifier(identifier);
+  const key = `${ip}|${id?.email || id?.phone || identifier.toLowerCase()}`;
   checkThrottle(key);
 
-  const user = await User.findOne({ email });
+  const user = await findLoginUser(id);
   const passwordOk = user ? await verifyPassword(password, user.passwordHash) : (await dummyVerify(password), false);
   if (!passwordOk) {
     recordFailure(key);
-    throw unauthorized('Incorrect email or password');
+    throw unauthorized(WRONG_LOGIN);
   }
   if ((user.role === ROLES.AGENT || user.role === ROLES.CLIENT) && !user.active) throw forbidden('This account has been deactivated. Contact your company.');
   let company = null;
   let organization = null;
   if (TENANT_ROLES.includes(user.role)) {
     company = await resolveLoginBranch(user);
-    if (!company) throw unauthorized('Incorrect email or password');
+    if (!company) throw unauthorized(WRONG_LOGIN);
     if (company.status !== 'active') throw forbidden('This company account is suspended. Contact the platform administrator.');
     organization = await loadOrganizationForBranch(company);
     if (organization?.status && organization.status !== 'active') throw forbidden('This company account is suspended. Contact the platform administrator.');
-    if (user.role === ROLES.COMPANY && !orgHasBranches(organization)) throw unauthorized('Incorrect email or password');
+    if (user.role === ROLES.COMPANY && !orgHasBranches(organization)) throw unauthorized(WRONG_LOGIN);
     applyOrganizationMasters(company, organization);
   }
   attempts.delete(key);

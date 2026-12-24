@@ -15,7 +15,7 @@ export async function switchBranch(req, res) {
 
 export async function login(req, res) {
   res.json(await authService.login({
-    email: req.body?.email,
+    identifier: req.body?.identifier ?? req.body?.email,
     password: req.body?.password,
     ip: req.ip,
     userAgent: req.get('user-agent'),

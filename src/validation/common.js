@@ -67,6 +67,21 @@ const validWebsite = (v) => {
 export const emailRequired = required(validEmail, 'Enter a valid email address (like name@company.com)', { transform: (v) => v.toLowerCase(), blank: 'Email is required' });
 export const emailOptional = optional(validEmail, 'Enter a valid email address (like name@company.com)', { transform: (v) => v.toLowerCase() });
 export const phoneOptional = optional(validPhone, 'Enter a valid mobile number: 10 digits in India, or with the country code elsewhere (like +971 50 123 4567)', { max: 20, transform: normalizePhone });
+/**
+ * What someone types to sign in: an email address, or (staff) their mobile number.
+ * Returns { email } or { phone }, normalised the way they are stored; null when it is neither.
+ */
+export function parseLoginIdentifier(value) {
+  const raw = String(value ?? '').trim();
+  if (!raw) return null;
+  if (raw.includes('@')) {
+    const email = raw.toLowerCase();
+    return validEmail(email) ? { email } : null;
+  }
+  const phone = normalizePhone(raw);
+  return validPhone(phone) ? { phone } : null;
+}
+export const loginIdentifier = required((v) => Boolean(parseLoginIdentifier(v)), 'Enter a valid email address or mobile number', { blank: 'Enter your email or phone number' });
 export const panOptional = optional(validPan, 'Enter a valid PAN, like ABCDE1234F', { max: 10, transform: (v) => v.toUpperCase() });
 /** Another country's tax number (VAT, TIN…): 4–20 letters and digits, at least two digits. */
 // (something that starts like a GSTIN, 2 digits + 5 letters, must be a valid GSTIN: catches typos)

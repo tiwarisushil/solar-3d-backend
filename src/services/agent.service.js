@@ -114,6 +114,13 @@ async function parseManager(company, agentId, raw) {
   return mgr._id;
 }
 
+/** Staff can sign in with their phone number, so no two staff accounts (in any company) may have the same one. */
+async function assertPhoneFree(phone, exceptId = null) {
+  if (!phone) return;
+  const taken = await User.exists({ role: ROLES.AGENT, phone, ...(exceptId ? { _id: { $ne: exceptId } } : {}) });
+  if (taken) throw conflict('That phone number is already used by another staff member');
+}
+
 export async function getAgent(company, id) {
   const agent = await User.findOne({ _id: objectId(id, 'Agent'), company: company._id, role: ROLES.AGENT });
   if (!agent) throw notFound('Agent');
@@ -144,10 +151,13 @@ export async function listAgents(company, { page, limit } = {}) {
 }
 
 export async function createAgent(company, body) {
-  const email = validEmail(body?.email);
+  const email = validEmail(body?.email, { required: false });
+  const phone = String(body?.phone ?? '').trim();
+  if (!email && !phone) throw badRequest('Enter an email or a phone number: they sign in with one of them');
   const plain = validPassword(body?.password);
   if (!String(body?.name ?? '').trim()) throw badRequest('Agent name is required');
-  if (await User.exists({ email })) throw conflict('That email is already in use');
+  if (email && (await User.exists({ email }))) throw conflict('That email is already in use');
+  await assertPhoneFree(phone);
   const roles = parseAgentRoles(company, body?.roles ?? []) ?? [];
   const permissions = parsePermissions(body?.permissions ?? []) ?? [];
   const staffRoles = (await parseStaffRoles(company, body?.staffRoles ?? [])) ?? [];
@@ -159,7 +169,7 @@ export async function createAgent(company, body) {
     permissions,
     manager: manager ?? null,
     jobTitle: '',
-    email,
+    email: email || undefined,
     passwordHash: await hashPassword(plain),
     role: ROLES.AGENT,
     company: company._id,
@@ -171,7 +181,9 @@ export async function createAgent(company, body) {
 /** Profile, active flag, sign-in email and (optionally) a new password. */
 export async function updateAgent(company, id, body) {
   const agent = await getAgent(company, id);
+  const phoneBefore = agent.phone || '';
   Object.assign(agent, pick(body, FIELDS));
+  if ((agent.phone || '') !== phoneBefore) await assertPhoneFree(agent.phone, agent._id);
   if (body?.name !== undefined && !String(body.name).trim()) throw badRequest('Agent name is required');
   if (typeof body?.active === 'boolean') agent.active = body.active;
   if (body?.roles !== undefined) {
@@ -182,10 +194,11 @@ export async function updateAgent(company, id, body) {
   if (body?.staffRoles !== undefined) agent.staffRoles = (await parseStaffRoles(company, body.staffRoles)) ?? [];
   if (body?.manager !== undefined) agent.manager = await parseManager(company, agent._id, body.manager);
   if (body?.email !== undefined) {
-    const email = validEmail(body.email);
-    if (email !== agent.email && (await User.exists({ email }))) throw conflict('That email is already in use');
-    agent.email = email;
+    const email = validEmail(body.email, { required: false });
+    if (email && email !== agent.email && (await User.exists({ email }))) throw conflict('That email is already in use');
+    agent.email = email || undefined;
   }
+  if (!agent.email && !agent.phone) throw badRequest('Enter an email or a phone number: they sign in with one of them');
   const passwordChanged = Boolean(body?.password);
   if (passwordChanged) {
     agent.passwordHash = await hashPassword(validPassword(body.password));

@@ -9,7 +9,11 @@ const strArray = (max, itemMax = 60) => z.array(z.string().trim().max(itemMax, `
 
 /* ───────────── auth ───────────── */
 
-export const loginSchema = obj({ email: f.emailRequired, password: f.loginPassword });
+// `identifier` is an email or (staff) a phone number; older clients still send it as `email`
+export const loginSchema = z.preprocess(
+  (v) => (v && typeof v === 'object' && v.identifier === undefined && v.email !== undefined ? { ...v, identifier: v.email } : v),
+  obj({ identifier: f.loginIdentifier, password: f.loginPassword }),
+);
 export const profileSchema = obj({ name: f.personNameOptional });
 export const passwordChangeSchema = obj({ current: f.loginPassword, next: f.newPassword });
 
@@ -216,8 +220,12 @@ export const planUpdateSchema = planSchema.partial();
 
 const permissionList = z.array(z.enum(STAFF_PERMISSIONS, { error: 'Unknown permission' })).max(STAFF_PERMISSIONS.length);
 // `roles` are job titles (which installation steps someone can be assigned); `staffRoles` are permission roles (ids)
-export const agentCreateSchema = obj({ name: f.personNameRequired, email: f.emailRequired, password: f.newPassword, phone: f.phoneOptional, roles: strArray(10, 40).optional(), staffRoles: strArray(10, 24).optional(), permissions: permissionList.optional(), manager: f.objectIdString.optional().nullable() });
-export const agentUpdateSchema = obj({ name: f.personNameRequired, email: f.emailRequired, password: f.optionalNewPassword, phone: f.phoneOptional, roles: strArray(10, 40).optional(), staffRoles: strArray(10, 24).optional(), permissions: permissionList.optional(), manager: f.objectIdString.optional().nullable() }).partial();
+// staff sign in with their email or their phone number: at least one must be given (the service checks again on updates)
+const emailOrPhone = (v, ctx) => {
+  if (!v.email && !v.phone) ctx.addIssue({ code: 'custom', path: ['email'], message: 'Enter an email or a phone number' });
+};
+export const agentCreateSchema = obj({ name: f.personNameRequired, email: f.emailOptional, password: f.newPassword, phone: f.phoneOptional, roles: strArray(10, 40).optional(), staffRoles: strArray(10, 24).optional(), permissions: permissionList.optional(), manager: f.objectIdString.optional().nullable() }).superRefine(emailOrPhone);
+export const agentUpdateSchema = obj({ name: f.personNameRequired, email: f.emailOptional, password: f.optionalNewPassword, phone: f.phoneOptional, roles: strArray(10, 40).optional(), staffRoles: strArray(10, 24).optional(), permissions: permissionList.optional(), manager: f.objectIdString.optional().nullable() }).partial().superRefine((v, ctx) => { if (v.email !== undefined && v.phone !== undefined) emailOrPhone(v, ctx); });
 
 /* ───────────── staff roles ───────────── */
 
